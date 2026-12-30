@@ -1775,10 +1775,18 @@ report.put("/inbound-rts/mulai", async c => {
  *        + retur diterima baik di Inbound RTS (tanggal RTS sejak tanggal mulai — retur sebelumnya sudah masuk hitungan stok awal).
  * Paket dipecah ke produk di browser lewat pasangan SKU Mengantar, sama seperti Outbound.
  */
+/**
+ * Gudang milik platform: gudang Pengiriman Kilat Shopee / Fulfilled by TikTok yang dipasang di toko
+ * (shopee_toko.gudang_platform_id / tiktok_toko.gudang_platform_id, lihat migrasi 0038). Gudang lain = milik sendiri.
+ * Dipakai filter platform di Laporan › Nilai Persediaan untuk memisahkan nilai barang yang menginap di gudang platform.
+ */
+const SQL_GUDANG_PLATFORM = `SELECT gudang_platform_id AS gudang_id, 'shopee' AS platform FROM shopee_toko WHERE gudang_platform_id IS NOT NULL
+  UNION SELECT gudang_platform_id, 'tiktok' FROM tiktok_toko WHERE gudang_platform_id IS NOT NULL`;
+
 report.get("/stok", async c => {
   const db = c.env.DB;
   const mulai = (await db.prepare("SELECT value FROM kv WHERE key='stok_mulai'").first<{ value: string }>())?.value ?? todayReport();
-  const [rows, mp, mutasi, masuk, ...master] = await db.batch([
+  const [rows, mp, mutasi, masuk, plat, ...master] = await db.batch([
     db.prepare(
       `SELECT s.receipt, s.created_at, ${SHIP_STATUS} AS st, ${SHIP_GUDANG} AS shipper, ${SHIP_BARANG} AS goods,
          gp.gudang_id, bs.sku_id, bs.qty AS sku_qty, k.kondisi, k.diterima_at, COALESCE(s.rts_at, ${SHIP_UBAH}, s.updated_at) AS rts_at, ${KOLOM_SCALEV}
@@ -1797,10 +1805,12 @@ report.get("/stok", async c => {
     // Barang masuk dari Inbound REQ (qty diterima baik) ke gudang tujuan
     db.prepare(`SELECT t.tanggal, t.qty_baik AS qty, i.produk_id, r.gudang_id, r.nomor FROM inbound_req_terima t
       JOIN inbound_req_item i ON i.id=t.item_id JOIN inbound_req r ON r.id=t.req_id WHERE t.qty_baik>0`),
+    db.prepare(SQL_GUDANG_PLATFORM),
     ...masterIsiPaket(db),
   ]);
   await pasangIsiScalev(db, rows.results as Record<string, any>[]);
-  return c.json({ mulai, hari_ini: todayReport(), rows: [...rows.results as Record<string, any>[], ...barisMp(mp.results as Record<string, any>[])], mutasi: mutasi.results, masuk: masuk.results, ...jsonMaster(master) });
+  return c.json({ mulai, hari_ini: todayReport(), rows: [...rows.results as Record<string, any>[], ...barisMp(mp.results as Record<string, any>[])], mutasi: mutasi.results, masuk: masuk.results,
+    gudang_platform: plat.results, ...jsonMaster(master) });
 });
 
 /** Stok awal satu gudang per tanggal mulai. { gudang_id, rows: [{ produk_id, qty | null }] } — null = hapus stok awal produk itu. */
