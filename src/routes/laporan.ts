@@ -341,6 +341,100 @@ laporan.get("/arus-kas", async c => {
   return c.json({ bulan, from, to, rows: [...per.values()].map(m => ({ ...m, ...Object.fromEntries(bulat.map(k => [k, Math.round(m[k])])) })), hari_ini: todayReport() });
 });
 
+/**
+ * Laporan › Contribution Margin (lampiran): Shopee & TikTok Shop per bulan menurut tanggal dana dilepas, mengikuti
+ * template Omzet Dikirim → Omzet Cair → Gross Profit → Marketing / Fee Marketplace / Ongkos Kirim → Contribution Margin.
+ *
+ * Pengelompokan biaya marketplace:
+ *  - Biaya Layanan Tetap  = biaya yang jalan tiap bulan: administrasi, pembayaran, proses pesanan, Gratis Ongkir XTRA,
+ *                           layanan (Promo/Live/Video XTRA), Premi, dan pajak. Shopee: biaya_platform + biaya_gox +
+ *                           biaya_layanan + pajak + sisa biaya_lainnya (Premi dll., setelah Pre-Order dikeluarkan).
+ *                           TikTok: biaya_platform (komisi, layanan, pemrosesan) + pajak.
+ *  - Biaya Kampanye       = biaya yang menempel pada program promosi: Pre-Order, Komisi AMS / afiliasi, dan potongan
+ *                           voucher yang ditanggung penjual. Shopee: biaya_promosi + Pre-Order + voucher.
+ *                           TikTok: biaya_afiliasi + diskon penjual.
+ *  - Ongkos Kirim         = ongkir bersih yang benar-benar ditanggung penjual, dipisah kirim vs pengembalian (RTS).
+ *
+ * Catatan penting: voucher penjual di sini jadi BIAYA di bawah Omzet Cair (mengikuti template), sedangkan Laba Rugi &
+ * Summary menguranginya dari omzet. Contribution Margin-nya sama, tetapi Omzet Cair dan semua %Revenue akan berbeda.
+ * Pengelompokan dibuat menutup semua biaya yang tercatat: `selisih_biaya` per bulan harus 0 — kalau tidak, ada komponen
+ * biaya baru dari marketplace yang belum masuk kelompok mana pun dan halamannya memperingatkan, bukan diam-diam hilang.
+ */
+const CM_PREORDER = `COALESCE(json_extract(h.rincian,'$."lainnya|Layanan Produk Pre-Order"'),0)`;
+const CM_ONGKIR_RTS_SHP = `COALESCE(json_extract(h.rincian,'$."ongkir|Ongkos Kirim Pengembalian Barang"'),0)`;
+const CM_ONGKIR_RTS_TT = `COALESCE(json_extract(h.rincian,'$.actual_return_shipping_fee_amount'),json_extract(h.rincian,'$.return_shipping_fee_amount'),0)`;
+// Omzet kotor TikTok: dari rincian bila ada (sumber API), kalau tidak pakai kolom tersimpan
+const CM_TT_DIKIRIM = `COALESCE(json_extract(h.rincian,'$.gross_sales_amount'), h.pendapatan - h.refund)`;
+const CM_TT_KEMBALI = `COALESCE(json_extract(h.rincian,'$.gross_sales_refund_amount'), h.refund)`;
+
+type CmBulan = {
+  bulan: string; n: number; dikirim: number; kembali: number; cogs: number; cogs_kurang: number;
+  iklan: number; tetap: number; kampanye: number; ongkir_kirim: number; ongkir_rts: number; selisih_biaya: number; selisih_omzet: number;
+};
+const cmNol = (bulan: string): CmBulan => ({ bulan, n: 0, dikirim: 0, kembali: 0, cogs: 0, cogs_kurang: 0,
+  iklan: 0, tetap: 0, kampanye: 0, ongkir_kirim: 0, ongkir_rts: 0, selisih_biaya: 0, selisih_omzet: 0 });
+
+laporan.get("/contribution-margin", async c => {
+  const { bulan, from, to } = rentangBulan(c);
+  const db = c.env.DB;
+  const platform = c.req.query("platform") ?? "";
+  const adaShp = platform !== "tiktok", adaTt = platform !== "shopee";
+  const [shp, tt, iklanShp, iklanTt, mp] = await db.batch([
+    // Semua angka Shopee bertanda seperti di file: biaya negatif, pemasukan positif
+    db.prepare(
+      `SELECT substr(h.dilepas,1,7) AS bln, COUNT(*) AS n, SUM(h.harga_produk) AS dikirim, SUM(h.refund) AS kembali,
+         SUM(${SHP_HPP}) AS cogs, SUM(NOT ${SHP_ADA} OR ${SHP_SKU_KOSONG}) AS cogs_kurang,
+         SUM(h.biaya_platform+h.biaya_gox+h.biaya_layanan+h.pajak+h.biaya_lainnya) AS tetap_kasar,
+         SUM(h.biaya_promosi) AS promosi, SUM(h.voucher) AS voucher, SUM(${CM_PREORDER}) AS preorder,
+         SUM(h.ongkir) AS ongkir_net, SUM(${CM_ONGKIR_RTS_SHP}) AS ongkir_rts
+       FROM shopee_penghasilan h WHERE h.dilepas BETWEEN ? AND ? GROUP BY 1`).bind(from, to),
+    db.prepare(
+      `SELECT substr(h.dilepas,1,7) AS bln, SUM(h.jenis='Pesanan') AS n, SUM(${CM_TT_DIKIRIM}) AS dikirim, SUM(${CM_TT_KEMBALI}) AS kembali,
+         SUM(${TT_HPP_LAKU}) AS cogs, SUM(h.jenis='Pesanan' AND h.pendapatan>0 AND (NOT ${TT_ADA} OR ${TT_SKU_KOSONG})) AS cogs_kurang,
+         SUM(h.biaya_platform+h.pajak) AS tetap, SUM(h.biaya_afiliasi+h.diskon_penjual) AS kampanye,
+         SUM(h.biaya_ongkir) AS ongkir_net, SUM(${CM_ONGKIR_RTS_TT}) AS ongkir_rts, SUM(h.penyesuaian) AS penyesuaian,
+         SUM(h.pendapatan) AS pendapatan, SUM(h.diskon_penjual) AS diskon
+       FROM tiktok_penghasilan h WHERE h.dilepas BETWEEN ? AND ? GROUP BY 1`).bind(from, to),
+    db.prepare(SQL_IKLAN_SHP).bind(to, from),
+    db.prepare("SELECT substr(tgl,1,7) AS bln, SUM(biaya) AS biaya FROM tiktok_iklan WHERE tgl BETWEEN ? AND ? GROUP BY 1").bind(from, to),
+    db.prepare(`SELECT (SELECT MIN(dilepas) FROM shopee_penghasilan) AS shp_mulai, (SELECT MAX(dilepas) FROM shopee_penghasilan) AS shp_sampai,
+      (SELECT MIN(dilepas) FROM tiktok_penghasilan) AS tt_mulai, (SELECT MAX(dilepas) FROM tiktok_penghasilan) AS tt_sampai,
+      (SELECT MAX(sampai) FROM shopee_iklan_laporan) AS shp_iklan_sampai, (SELECT MAX(tgl) FROM tiktok_iklan) AS tt_iklan_sampai`),
+  ]) as D1Result<Record<string, any>>[];
+
+  const n = (v: unknown) => Number(v) || 0;
+  const per = new Map<string, CmBulan>(bulan.map(b => [b, cmNol(b)]));
+  if (adaShp) for (const r of shp.results) {
+    const m = per.get(r.bln); if (!m) continue;
+    // Pre-Order ada di dalam biaya_lainnya → dikeluarkan dari Tetap, dipindah ke Kampanye
+    const tetap = -(n(r.tetap_kasar) - n(r.preorder)), kampanye = -(n(r.promosi) + n(r.preorder)) - n(r.voucher);
+    const rts = -n(r.ongkir_rts), kirim = -(n(r.ongkir_net) - n(r.ongkir_rts));
+    m.n += n(r.n); m.dikirim += n(r.dikirim); m.kembali += n(r.kembali); m.cogs += n(r.cogs); m.cogs_kurang += n(r.cogs_kurang);
+    m.tetap += tetap; m.kampanye += kampanye; m.ongkir_kirim += kirim; m.ongkir_rts += rts;
+    // Semua biaya Shopee yang tercatat harus habis ke empat kelompok di atas
+    const semua = -(n(r.tetap_kasar) + n(r.promosi) + n(r.voucher) + n(r.ongkir_net));
+    m.selisih_biaya += semua - (tetap + kampanye + kirim + rts);
+  }
+  if (adaTt) for (const r of tt.results) {
+    const m = per.get(r.bln); if (!m) continue;
+    const tetap = -n(r.tetap), kampanye = -n(r.kampanye), rts = -n(r.ongkir_rts), kirim = -(n(r.ongkir_net) - n(r.ongkir_rts));
+    m.n += n(r.n); m.dikirim += n(r.dikirim); m.kembali += n(r.kembali); m.cogs += n(r.cogs); m.cogs_kurang += n(r.cogs_kurang);
+    m.tetap += tetap; m.kampanye += kampanye; m.ongkir_kirim += kirim; m.ongkir_rts += rts;
+    const semua = -(n(r.tetap) + n(r.kampanye) + n(r.ongkir_net));
+    m.selisih_biaya += semua - (tetap + kampanye + kirim + rts);
+    // Omzet kotor − paket kembali − diskon penjual seharusnya = pendapatan (revenue_amount) yang tercatat.
+    // Kalau tidak, penurunan omzet TikTok di sini keliru untuk data ini — halamannya memperingatkan.
+    m.selisih_omzet += n(r.dikirim) + n(r.kembali) + n(r.diskon) - n(r.pendapatan);
+  }
+  if (adaShp) for (const [bln, v] of iklanShopeeBulanan(iklanShp.results, from, to)) { const m = per.get(bln); if (m) m.iklan += v; }
+  if (adaTt) for (const r of iklanTt.results) { const m = per.get(r.bln); if (m) m.iklan += n(r.biaya); }
+
+  const bulat = (m: CmBulan): CmBulan => ({ ...m, ...Object.fromEntries(
+    (Object.keys(m) as (keyof CmBulan)[]).filter(k => typeof m[k] === "number").map(k => [k, Math.round(m[k] as number)])) } as CmBulan);
+  return c.json({ bulan, from, to, platform: platform || null, rows: [...per.values()].map(bulat),
+    marketplace: mp.results[0] ?? {}, hari_ini: todayReport() });
+});
+
 // ---- Biaya Operasional (input manual)
 laporan.get("/biaya", async c => {
   const b = c.req.query("bulan") ?? "", bln = BLN.test(b) ? b : todayReport().slice(0, 7);

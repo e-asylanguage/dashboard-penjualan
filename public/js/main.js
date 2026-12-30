@@ -50,6 +50,7 @@
     if(view==='marginproduk')loadMarginProduk();
     if(view==='aruskas')loadArusKas();
     if(view==='persediaan')loadPersediaan();
+    if(view==='cmargin')loadCmargin();
     if(view==='bcg')openBcg('soskom');
     if(view==='bcgshp')openBcg('shopee');
     if(view==='bcgtt')openBcg('tiktok');

@@ -1,0 +1,27 @@
+
+    <!-- ================= LAPORAN › CONTRIBUTION MARGIN (lampiran) — js/pages/laporan-contribution-margin.js ================= -->
+    <section class="view" id="v-cmargin">
+      <div class="topbar">
+        <div><h1>Contribution Margin</h1><p id="cmPeriod">Shopee &amp; TikTok Shop per bulan · memuat…</p></div>
+        <div class="filters">
+          <div class="field"><select id="cmPlat" aria-label="Platform"><option value="">Shopee + TikTok</option><option value="shopee">Shopee</option><option value="tiktok">TikTok Shop</option></select></div>
+          <div class="field"><select id="cmPer"><option value="1">1 bulan</option><option value="3" selected>3 bulan</option><option value="6">6 bulan</option><option value="12">12 bulan</option></select></div>
+          <label class="field" title="Bulan terakhir yang ditampilkan">Sampai<input type="month" id="cmSampai"></label>
+          <button class="btn ekspor" id="cmExport"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg><span>Ekspor CSV</span></button>
+          <button class="btn ekspor" id="cmXlsx"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg><span>Ekspor Excel</span></button>
+        </div>
+      </div>
+      <div class="stack">
+        <div class="grid g-4">
+          <div class="card kpi tone tone-rev"><div class="l">Omzet Cair</div><div class="v" id="cmK1">—</div><div class="d" id="cmK1D">—</div></div>
+          <div class="card kpi tone tone-info"><div class="l">Gross Profit</div><div class="v" id="cmK2">—</div><div class="d" id="cmK2D">—</div></div>
+          <div class="card kpi tone tone-spend"><div class="l">Biaya variabel</div><div class="v" id="cmK3">—</div><div class="d" id="cmK3D">—</div></div>
+          <div class="card kpi tone tone-pb"><div class="l">Contribution Margin</div><div class="v" id="cmK4">—</div><div class="d" id="cmK4D">—</div></div>
+        </div>
+        <div class="ob-warn" id="cmWarn" hidden></div>
+        <div class="card">
+          <div class="card-h"><div><h3>Lampiran Contribution Margin</h3><p id="cmSub">Menurut tanggal dana dilepas · %Revenue dihitung terhadap Omzet Cair</p></div></div>
+          <div class="card-b tbl-wrap" id="cmIsi"><p style="color:var(--muted)">Memuat…</p></div>
+        </div>
+      </div>
+    </section>
