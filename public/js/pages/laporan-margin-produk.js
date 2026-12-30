@@ -9,40 +9,25 @@ const mpMargin=m=>m.pendapatan-m.hpp,mpCm=m=>mpMargin(m)-mpOngkir(m)-mpFee(m)-m.
 const mpKhusus=n=>n.startsWith('(');
 async function loadMarginProduk(){
   if(mpBusy)return;mpBusy=true;
-  try{const r=rentang('mpRange');mpData=await api('/api/laporan/margin-produk?from='+r.from+'&to='+r.to);mpIsiPilihan();renderMarginProduk()}
+  try{const r=rentang('mpRange');mpData=await api('/api/laporan/margin-produk?from='+r.from+'&to='+r.to);renderMarginProduk()}
   catch(e){$('mpIsi').innerHTML='<p style="color:var(--loss)">Gagal memuat data ('+esc(e.message)+').</p>'}
   finally{mpBusy=false}
 }
-/** Semua baris yang ada datanya: produk dulu (urut penjualan), baris khusus (belum dikelompokkan / tanpa order) di bawah */
-function mpBarisSemua(){
+function mpBaris(){
+  // Produk berisi data dulu (urut penjualan), baris khusus (belum dikelompokkan / tanpa order) di bawah
   const isi=m=>['pendapatan','hpp','iklan','ongkir_kirim','ongkir_rts','paket_kirim','paket_rts'].some(k=>m[k]);
   const rows=mpData.rows.filter(isi);
   return rows.filter(m=>!mpKhusus(m.nama)).sort((a,b)=>b.pendapatan-a.pendapatan).concat(rows.filter(m=>mpKhusus(m.nama)));
 }
-/** Gabungan produk yang dipilih di filter (kosong = semua) */
-const mpPilih=()=>$('mpProduk').value;
-/** Baris yang ditampilkan: disaring filter produk */
-function mpBaris(){
-  const p=mpPilih(),rows=mpBarisSemua();
-  return p?rows.filter(m=>m.nama===p):rows;
-}
-/** Isi pilihan filter produk dari data (pilihan yang sedang aktif dipertahankan, meski produknya hilang dari rentang baru) */
-function mpIsiPilihan(){
-  const sel=$('mpProduk'),pilih=sel.value,nama=mpBarisSemua().map(m=>m.nama);
-  if(pilih&&!nama.includes(pilih))nama.push(pilih);
-  sel.innerHTML='<option value="">Semua produk</option>'+nama.map(n=>'<option'+(n===pilih?' selected':'')+'>'+esc(n)+'</option>').join('');
-}
 function renderMarginProduk(){
-  const d=mpData,rows=mpBaris(),t=lpTotal(rows),pilih=mpPilih();
-  put('mpPeriod',(pilih?'Produk '+pilih:'Per gabungan produk')+' menurut tanggal paket selesai · '+fmtRange(d.from,d.to)+' · '+int(t.paket_kirim||0)+' paket terkirim');
+  const d=mpData,rows=mpBaris(),t=lpTotal(rows);
+  put('mpPeriod','Per gabungan produk menurut tanggal paket selesai · '+fmtRange(d.from,d.to)+' · '+int(t.paket_kirim||0)+' paket terkirim');
   const pj=t.pendapatan||0;
   put('mpK1',rpFull(pj));put('mpK1D',int(t.paket_kirim||0)+' paket terkirim · '+int(t.pcs||0)+' pcs dari order Scalev');
   $('mpK2').innerHTML=lpRp(mpMargin(t),0);put('mpK2D',lpPct(mpMargin(t),pj)+' dari penjualan · setelah HPP');
   $('mpK3').innerHTML=lpRp(mpCm(t),0);put('mpK3D',lpPct(mpCm(t),pj)+' dari penjualan · setelah semua biaya variabel');
   $('mpK4').innerHTML=t.paket_kirim?lpRp(mpCm(t)/t.paket_kirim,0):'—';put('mpK4D',t.paket_kirim?'margin produk '+rpFull(mpMargin(t)/t.paket_kirim)+' / paket':'—');
-  // Catatan penataan data (belum dikelompokkan / paket tanpa order) hanya saat melihat semua produk — saat difilter tidak ada kaitannya dengan produk itu
-  const w=[],semua=pilih?[]:rows,belum=semua.find(m=>m.nama==='(belum dikelompokkan)'),tanpa=semua.find(m=>m.nama==='(paket tanpa order Scalev)');
-  if(pilih)w.push('Hanya produk <b>'+esc(pilih)+'</b>. Iklan dihitung dari campaign yang namanya memuat kode gabungan ini; order berisi beberapa gabungan masuk ke gabungan produk pertamanya.');
+  const w=[],belum=rows.find(m=>m.nama==='(belum dikelompokkan)'),tanpa=rows.find(m=>m.nama==='(paket tanpa order Scalev)');
   if(d.to>=ymd(new Date()))w.push('Periode masih berjalan: paket yang belum selesai belum masuk penjualan, sementara iklannya sudah terhitung — contribution margin bisa terlihat lebih kecil.');
   if(t.hpp_kurang)w.push(int(t.hpp_kurang)+' paket belum punya HPP (SKU belum diatur) — HPP-nya dihitung 0, jadi margin terlihat lebih besar.');
   if(t.ongkir_estimasi)w.push(int(t.ongkir_estimasi)+' paket ongkirnya belum dipotong di saldo Mengantar — memakai tarif (perkiraan).');
@@ -77,10 +62,9 @@ function mpGambar(rows){
       scales:{x:{stacked:true,grid:{color:css('--line')},border:{display:false},ticks:{callback:v=>v+'%'}},y:{stacked:true,grid:{display:false}}}}});
 }
 $('mpRange').addEventListener('click',e=>{if(e.target.closest('button'))loadMarginProduk()});
-$('mpProduk').addEventListener('change',()=>{if(mpData)renderMarginProduk()});   // filter produk cukup disaring di browser: data sudah per gabungan
 $('mpExport').addEventListener('click',()=>{
   if(!mpData)return;const rows=mpBaris();
-  unduhCsv('margin-produk-'+(mpPilih()?mpPilih().replace(/[^\w-]+/g,'-').toLowerCase()+'-':'')+mpData.from+'_'+mpData.to+'.csv',['Produk','Paket terkirim','Pcs','Penjualan','HPP','Margin produk','Margin produk (%)','Ongkir & retur','Fee','Iklan','Contribution margin','CM (%)','CM per paket'],
+  unduhCsv('margin-produk-'+mpData.from+'_'+mpData.to+'.csv',['Produk','Paket terkirim','Pcs','Penjualan','HPP','Margin produk','Margin produk (%)','Ongkir & retur','Fee','Iklan','Contribution margin','CM (%)','CM per paket'],
     rows.map(m=>[m.nama,m.paket_kirim,m.pcs,m.pendapatan,m.hpp,mpMargin(m),m.pendapatan?(100*mpMargin(m)/m.pendapatan).toFixed(1):'',mpOngkir(m),mpFee(m),m.iklan,mpCm(m),
       m.pendapatan?(100*mpCm(m)/m.pendapatan).toFixed(1):'',m.paket_kirim?Math.round(mpCm(m)/m.paket_kirim):'']));
 });

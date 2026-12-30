@@ -3,7 +3,7 @@
  * Script biasa (bukan module), dimuat SETELAH script utama (js/main.js): memakai utils.js & api.js, laporan-bersama.js, serta spMuatXlsx() dari script utama (window.*).
  * Dipanggil dari script utama: loadLabaRugi().
  */
-let lrData=null,lrBusy=false,lrPlatSebelum=null;   // platform sebelum dikunci filter produk, untuk dikembalikan saat filter dilepas
+let lrData=null,lrBusy=false;
 // Iklan lain (campaign tanpa order Scalev) tidak dihitung, sama dengan Ringkasan — hanya disebut di catatan
 const LR_JUAL=['iklan','ongkir_kirim','ongkir_rts','gudang_rts','cod_fee','scalev_fee'];
 const LR_PLAT=[['scalev','Scalev / website'],['shopee','Shopee'],['tiktok','TikTok Shop']];
@@ -14,14 +14,6 @@ const LR_F={
   tiktok:{jual:m=>m.tt_jual,hpp:m=>m.tt_hpp,biaya:m=>m.tt_iklan+m.tt_biaya+m.tt_ongkir-m.tt_peny,iklan:m=>m.tt_iklan},
 };
 const lrPilih=()=>{const v=$('lrPlat').value;return v?[v]:LR_PLAT.map(x=>x[0])};
-/** Gabungan produk yang dipilih di filter (kosong = semua). Disaring di server: hanya jalur Scalev / website yang punya dimensi produk. */
-const lrProduk=()=>$('lrProduk').value;
-/** Isi pilihan filter produk dari daftar gabungan (pilihan aktif dipertahankan) */
-function lrIsiProduk(){
-  const sel=$('lrProduk'),pilih=sel.value,nama=(lrData.produk_daftar||[]).slice();
-  if(pilih&&!nama.includes(pilih))nama.push(pilih);
-  sel.innerHTML='<option value="">Semua produk</option>'+nama.map(n=>'<option'+(n===pilih?' selected':'')+'>'+esc(n)+'</option>').join('');
-}
 const lrSum=(k,m,pl)=>pl.reduce((a,x)=>a+(LR_F[x][k](m)||0),0);
 const lrPenj=(m,pl)=>lrSum('jual',m,pl||lrPilih());
 const lrKotor=(m,pl)=>{pl=pl||lrPilih();return lrSum('jual',m,pl)-lrSum('hpp',m,pl)};
@@ -29,11 +21,7 @@ const lrJual=(m,pl)=>lrSum('biaya',m,pl||lrPilih());
 const lrBersih=(m,pl)=>lrKotor(m,pl)-lrJual(m,pl);
 async function loadLabaRugi(){
   if(lrBusy)return;lrBusy=true;
-  try{
-    const p=lrProduk();
-    lrData=await api('/api/laporan/laba-rugi?'+lpQuery('lrPer','lrSampai')+(p?'&produk='+encodeURIComponent(p):''));
-    lrIsiProduk();renderLabaRugi();
-  }
+  try{lrData=await api('/api/laporan/laba-rugi?'+lpQuery('lrPer','lrSampai'));renderLabaRugi()}
   catch(e){$('lrIsi').innerHTML='<p style="color:var(--loss)">Gagal memuat data ('+esc(e.message)+').</p>'}
   finally{lrBusy=false}
 }
@@ -77,29 +65,16 @@ function lrPerPlatform(t){
       return '<td class="n'+(i===kol.length-1?' lr-tot':'')+'">'+lpRp(v,tanda)+(margin&&j?'<small>margin '+lpPct(v,j)+'</small>':'')+'</td>'}).join('')+'</tr>').join('')+'</tbody></table>';
 }
 function renderLabaRugi(){
-  const d=lrData,prd=d.produk||'';
-  // Difilter produk → hanya Scalev / website yang dihitung server, jadi pilihan platform dikunci ke situ
-  const plat=$('lrPlat');
-  plat.disabled=!!prd;plat.title=prd?'Filter produk hanya berlaku untuk Scalev / website':'';
-  if(prd){if(lrPlatSebelum===null)lrPlatSebelum=plat.value;plat.value='scalev'}
-  else if(lrPlatSebelum!==null){plat.value=lrPlatSebelum;lrPlatSebelum=null}
-  const t=lpTotal(d.rows),kol=[...d.rows,t],pl=lrPilih(),ada=x=>pl.includes(x),jual=lrPenj(t,pl),mp=prd?{}:(d.marketplace||{});
+  const d=lrData,t=lpTotal(d.rows),kol=[...d.rows,t],pl=lrPilih(),ada=x=>pl.includes(x),jual=lrPenj(t,pl),mp=d.marketplace||{};
   const nmPlat=$('lrPlat').value?$('lrPlat').selectedOptions[0].textContent:'Semua platform';
-  put('lrPeriod',(prd?'Produk '+prd+' · ':'')+nmPlat+' · per bulan · '+lpBulanPanjang(d.bulan[0])+(d.bulan.length>1?' – '+lpBulanPanjang(d.bulan[d.bulan.length-1]):''));
+  put('lrPeriod',nmPlat+' · per bulan · '+lpBulanPanjang(d.bulan[0])+(d.bulan.length>1?' – '+lpBulanPanjang(d.bulan[d.bulan.length-1]):''));
   put('lrK1',rpFull(jual));
   put('lrK1D',pl.length>1?LR_PLAT.map(([k,l])=>l.split(' ')[0]+' '+lpPct(lrPenj(t,[k]),jual)).join(' · '):
     ada('scalev')?int(t.paket_kirim)+' paket terkirim · '+int(t.paket_rts+t.paket_hilang)+' retur / hilang':int(ada('shopee')?t.shp_n:t.tt_n)+' pesanan dana dilepas');
   put('lrK2',rpFull(lrKotor(t,pl)));put('lrK2D','margin kotor '+lpPct(lrKotor(t,pl),jual));
   put('lrK3',rpFull(lrJual(t,pl)));put('lrK3D','iklan '+lpPct(lrSum('iklan',t,pl),jual)+' dari penjualan · sisanya ongkir, fee, dan potongan marketplace');
   $('lrK4').innerHTML=lpRp(lrBersih(t,pl),0);put('lrK4D','margin bersih '+lpPct(lrBersih(t,pl),jual)+' · belum termasuk gaji, sewa, dan biaya rutin lain');
-  const w=[],mulai=d.data_mulai,akhir=d.bulan[d.bulan.length-1],td=d.tidak_dibagi||{};
-  if(prd){
-    w.push('Hanya produk <b>'+esc(prd)+'</b>, jalur <b>Scalev / website</b>. Order dipilih lewat produknya dan iklan lewat kode gabungan di nama campaign. '+
-      '<b>Penghasilan Shopee &amp; TikTok Shop tidak dihitung</b> — datanya per pesanan (dana dilepas), tidak bisa dibagi per produk.');
-    if(td.iklan_lain)w.push('Spend '+rpFull(td.iklan_lain)+' dari campaign Scalev lain (kode gabungan berbeda atau tanpa kode) tidak dihitung di sini.');
-    if(td.operasional)w.push('Biaya operasional '+rpFull(td.operasional)+' pada periode ini tidak dibagi per produk (memang tidak pernah masuk laporan ini).');
-    w.push('Paket terkirim <b>tanpa order Scalev</b> tidak bisa dipasangkan ke produk, jadi tidak ikut terhitung saat filter produk aktif.');
-  }
+  const w=[],mulai=d.data_mulai,akhir=d.bulan[d.bulan.length-1];
   if(ada('scalev')&&mulai&&d.bulan[0]<mulai.slice(0,7))w.push('Data paket Mengantar baru tersedia sejak '+esc(tglWib(mulai+'T12:00:00Z'))+' — bulan sebelumnya belum lengkap.');
   if(d.bulan.includes(lpKini()))w.push('Bulan '+esc(lpBulanLbl(lpKini()))+' masih berjalan: paket yang belum selesai dan dana marketplace yang belum dilepas belum masuk penjualan, sementara iklannya sudah terhitung.');
   // Data marketplace: kapan mulai & sampai kapan ada di dashboard
@@ -118,15 +93,11 @@ function renderLabaRugi(){
   if(ada('scalev')&&t.tanpa_order_noncod)w.push(int(t.tanpa_order_noncod)+' paket non-COD tanpa order Scalev (mis. kirim sampel / pindah gudang) — hanya ongkirnya yang dihitung sebagai biaya.');
   $('lrWarn').hidden=!w.length;$('lrWarn').innerHTML=w.map(x=>'<p>'+x+'</p>').join('');
   $('lrIsi').innerHTML=lpTabel(lrBaris(),kol,m=>lrPenj(m,pl));
-  // Laba per platform tidak berarti saat difilter produk: Shopee & TikTok sengaja tidak dihitung
-  $('lrPlatCard').hidden=!!prd;
-  if(!prd)$('lrPlatIsi').innerHTML=lrPerPlatform(t);
+  $('lrPlatIsi').innerHTML=lrPerPlatform(t);
 }
-['lrPer','lrSampai','lrProduk'].forEach(id=>$(id).addEventListener('change',loadLabaRugi));   // filter produk disaring di server
+['lrPer','lrSampai'].forEach(id=>$(id).addEventListener('change',loadLabaRugi));
 $('lrPlat').addEventListener('change',()=>{if(lrData)renderLabaRugi()});
-/** Potongan nama produk untuk nama berkas ekspor */
-const lrSlug=()=>{const p=lrData&&lrData.produk;return p?p.replace(/[^\w-]+/g,'-').toLowerCase()+'-':''};
-$('lrExport').addEventListener('click',()=>{if(lrData)lpCsv('laba-rugi-'+lrSlug()+($('lrPlat').value||'semua')+'-'+lrData.bulan[0]+'_'+lrData.bulan[lrData.bulan.length-1]+'.csv',lrBaris(),[...lrData.rows,lpTotal(lrData.rows)])});
+$('lrExport').addEventListener('click',()=>{if(lrData)lpCsv('laba-rugi-'+($('lrPlat').value||'semua')+'-'+lrData.bulan[0]+'_'+lrData.bulan[lrData.bulan.length-1]+'.csv',lrBaris(),[...lrData.rows,lpTotal(lrData.rows)])});
 
 /** Ekspor Excel: sheet "Laba Rugi" (per bulan + total, dengan judul bagian) dan sheet "Per Platform" */
 $('lrXlsx').addEventListener('click',async()=>{
@@ -134,7 +105,7 @@ $('lrXlsx').addEventListener('click',async()=>{
   try{
     const X=await spMuatXlsx(),d=lrData,t=lpTotal(d.rows),kol=[...d.rows,t],pl=lrPilih();
     const nmPlat=$('lrPlat').value?$('lrPlat').selectedOptions[0].textContent:'Semua platform';
-    const periode=(d.produk?'Produk '+d.produk+' · ':'')+lpBulanPanjang(d.bulan[0])+(d.bulan.length>1?' – '+lpBulanPanjang(d.bulan[d.bulan.length-1]):'');
+    const periode=lpBulanPanjang(d.bulan[0])+(d.bulan.length>1?' – '+lpBulanPanjang(d.bulan[d.bulan.length-1]):'');
     const rp=v=>Math.round(v||0);
     // Sheet 1: laporan laba rugi, pos biaya bertanda minus, plus kolom % dari penjualan total
     const a1=[['Laporan Laba Rugi'],[nmPlat+' · '+periode],[],
@@ -164,9 +135,8 @@ $('lrXlsx').addEventListener('click',async()=>{
     kp.forEach((_,i)=>{const c=s2[X.utils.encode_cell({r:a2.length-1,c:i+1})];if(c&&c.t==='n')c.z=PCT});
     s1['!cols']=[{wch:44},...kol.map(()=>({wch:16})),{wch:16}];
     s2['!cols']=[{wch:44},...kp.map(()=>({wch:18}))];
-    const wb=X.utils.book_new();X.utils.book_append_sheet(wb,s1,'Laba Rugi');
-    if(!d.produk)X.utils.book_append_sheet(wb,s2,'Per Platform');   // per platform tidak berarti saat difilter produk
-    X.writeFile(wb,'laba-rugi-'+lrSlug()+($('lrPlat').value||'semua')+'-'+d.bulan[0]+'_'+d.bulan[d.bulan.length-1]+'.xlsx');
+    const wb=X.utils.book_new();X.utils.book_append_sheet(wb,s1,'Laba Rugi');X.utils.book_append_sheet(wb,s2,'Per Platform');
+    X.writeFile(wb,'laba-rugi-'+($('lrPlat').value||'semua')+'-'+d.bulan[0]+'_'+d.bulan[d.bulan.length-1]+'.xlsx');
   }catch(e){alert('Gagal membuat file Excel: '+e.message)}
   finally{btn.disabled=false}
 });
