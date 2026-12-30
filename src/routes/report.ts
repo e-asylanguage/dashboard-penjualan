@@ -1775,10 +1775,29 @@ report.put("/inbound-rts/mulai", async c => {
  *        + retur diterima baik di Inbound RTS (tanggal RTS sejak tanggal mulai — retur sebelumnya sudah masuk hitungan stok awal).
  * Paket dipecah ke produk di browser lewat pasangan SKU Mengantar, sama seperti Outbound.
  */
+/**
+ * Gabungan produk (Data Produk) → List Produk, lewat rantai SKU: item katalog Scalev → SKU Manajemen SKU (lewat kode SKU)
+ * → komposisi List Produk. Dipakai filter produk di Laporan › Nilai Persediaan, supaya stok bisa disaring dengan dimensi
+ * produk yang sama dengan halaman penjualan & iklan. Gabungan yang itemnya belum ber-SKU, atau SKU-nya belum punya
+ * komposisi List Produk, tidak muncul di sini — stoknya memang tidak bisa dilacak per produk.
+ */
+export const SQL_GABUNGAN_PRODUK = `SELECT g.name AS nama, i.produk_id
+  FROM produk_gabungan g, json_each(g.items) j
+  JOIN catalog_items ci ON ci.key=json_extract(j.value,'$.key')
+  JOIN sku_produk s ON UPPER(TRIM(s.sku))=UPPER(TRIM(ci.sku))
+  JOIN sku_produk_item i ON i.sku_id=s.id
+  GROUP BY g.name, i.produk_id ORDER BY g.name`;
+/** [{nama, produk:[id List Produk]}] dari hasil SQL_GABUNGAN_PRODUK */
+export function kelompokGabungan(rows: { nama: string; produk_id: number }[]) {
+  const per = new Map<string, number[]>();
+  for (const r of rows) per.set(r.nama, [...(per.get(r.nama) ?? []), r.produk_id]);
+  return [...per].map(([nama, produk]) => ({ nama, produk }));
+}
+
 report.get("/stok", async c => {
   const db = c.env.DB;
   const mulai = (await db.prepare("SELECT value FROM kv WHERE key='stok_mulai'").first<{ value: string }>())?.value ?? todayReport();
-  const [rows, mp, mutasi, masuk, ...master] = await db.batch([
+  const [rows, mp, mutasi, masuk, gab, ...master] = await db.batch([
     db.prepare(
       `SELECT s.receipt, s.created_at, ${SHIP_STATUS} AS st, ${SHIP_GUDANG} AS shipper, ${SHIP_BARANG} AS goods,
          gp.gudang_id, bs.sku_id, bs.qty AS sku_qty, k.kondisi, k.diterima_at, COALESCE(s.rts_at, ${SHIP_UBAH}, s.updated_at) AS rts_at, ${KOLOM_SCALEV}
@@ -1797,10 +1816,12 @@ report.get("/stok", async c => {
     // Barang masuk dari Inbound REQ (qty diterima baik) ke gudang tujuan
     db.prepare(`SELECT t.tanggal, t.qty_baik AS qty, i.produk_id, r.gudang_id, r.nomor FROM inbound_req_terima t
       JOIN inbound_req_item i ON i.id=t.item_id JOIN inbound_req r ON r.id=t.req_id WHERE t.qty_baik>0`),
+    db.prepare(SQL_GABUNGAN_PRODUK),
     ...masterIsiPaket(db),
   ]);
   await pasangIsiScalev(db, rows.results as Record<string, any>[]);
-  return c.json({ mulai, hari_ini: todayReport(), rows: [...rows.results as Record<string, any>[], ...barisMp(mp.results as Record<string, any>[])], mutasi: mutasi.results, masuk: masuk.results, ...jsonMaster(master) });
+  return c.json({ mulai, hari_ini: todayReport(), rows: [...rows.results as Record<string, any>[], ...barisMp(mp.results as Record<string, any>[])], mutasi: mutasi.results, masuk: masuk.results,
+    gabungan: kelompokGabungan(gab.results as { nama: string; produk_id: number }[]), ...jsonMaster(master) });
 });
 
 /** Stok awal satu gudang per tanggal mulai. { gudang_id, rows: [{ produk_id, qty | null }] } — null = hapus stok awal produk itu. */

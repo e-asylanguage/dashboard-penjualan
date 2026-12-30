@@ -220,28 +220,64 @@ function iklanShopeeBulanan(laporan: Record<string, any>[], from: string, to: st
 /**
  * Laba Rugi per bulan semua platform: Scalev / website menurut tanggal paket Mengantar selesai (lihat posPaket), Shopee & TikTok menurut
  * tanggal dana dilepas (posMarketplace); iklan & biaya operasional menurut tanggalnya sendiri.
+ *
+ * ?produk=<nama gabungan> menyaring ke satu gabungan produk (Data Produk). Yang punya dimensi produk hanya jalur
+ * Scalev / website: order dipilih lewat produknya (siapkanGabungan.order) dan spend Meta lewat kode gabungan di nama
+ * campaign (siapkanGabungan.campaign). Penghasilan Shopee & TikTok (per pesanan, bukan per produk) dan biaya
+ * operasional tidak bisa dibagi per produk, jadi TIDAK dihitung — jumlahnya dikirim di `tidak_dibagi` supaya
+ * halamannya bisa menyebutkan apa yang ditinggalkan, bukan menyembunyikannya.
  */
 laporan.get("/laba-rugi", async c => {
   const { bulan, from, to } = rentangBulan(c);
   const db = c.env.DB;
+  const produk = (c.req.query("produk") ?? "").trim();
   const per = new Map<string, Bulan>(bulan.map(b => [b, { bulan: b, ops: {}, ...posNol() }]));
-  const [iklan, ops, mulai, mp] = await db.batch([
+  const [iklan, ops, mulai, mp, daftar] = await db.batch([
     db.prepare(SQL_IKLAN_PERIODE).bind(from, to, from, to, from, to),
     db.prepare(SQL_OPS).bind(from, to),
     db.prepare("SELECT MIN(date(created_at,'+7 hours')) AS t FROM shipments"),
     db.prepare(`SELECT (SELECT MIN(dilepas) FROM shopee_penghasilan) AS shp_mulai, (SELECT MAX(dilepas) FROM shopee_penghasilan) AS shp_sampai,
       (SELECT MIN(dilepas) FROM tiktok_penghasilan) AS tt_mulai, (SELECT MAX(dilepas) FROM tiktok_penghasilan) AS tt_sampai,
       (SELECT MAX(sampai) FROM shopee_iklan_laporan) AS shp_iklan_sampai, (SELECT MAX(tgl) FROM tiktok_iklan) AS tt_iklan_sampai`),
+    db.prepare("SELECT name FROM produk_gabungan ORDER BY name"),
   ]) as [D1Result<{ bln: string; iklan: number; luar: number }>, D1Result<{ bln: string; kategori: string; jumlah: number }>, D1Result<{ t: string | null }>,
-    D1Result<Record<string, string | null>>];
-  await Promise.all([
-    posPaket(db, from, to, p => per.has(p.tgl.slice(0, 7)) ? p.tgl.slice(0, 7) : null, b => ({ bulan: b, ops: {}, ...posNol() }), per),
-    posMarketplace(db, from, to, per),
+    D1Result<Record<string, string | null>>, D1Result<{ name: string }>];
+
+  // Filter produk: hanya jalur Scalev / website (order + spend Meta) yang ikut disaring
+  const gb = produk ? await siapkanGabungan(db) : null;
+  const [, iklanProduk] = await Promise.all([
+    Promise.all([
+      posPaket(db, from, to, gb
+        ? (p, o) => o && gb.order(o) === produk && per.has(p.tgl.slice(0, 7)) ? p.tgl.slice(0, 7) : null
+        : p => per.has(p.tgl.slice(0, 7)) ? p.tgl.slice(0, 7) : null, b => ({ bulan: b, ops: {}, ...posNol() }), per),
+      gb ? null : posMarketplace(db, from, to, per),
+    ]),
+    // Spend per campaign per bulan, hanya saat difilter: gabungannya dibaca dari kode di nama campaign
+    gb ? db.prepare(
+      `SELECT substr(i.date,1,7) AS bln, cp.name AS campaign, SUM(i.spend) AS spend FROM ad_insights_daily i
+       JOIN ad_accounts a ON a.id=i.account_id LEFT JOIN campaigns cp ON cp.id=i.campaign_id
+       WHERE a.is_selected=1 AND i.date BETWEEN ? AND ? AND ${SCALEV_PERIODE} GROUP BY 1, i.campaign_id`)
+      .bind(from, to, from, to).all<{ bln: string; campaign: string | null; spend: number }>() : null,
   ]);
-  for (const r of iklan.results) { const m = per.get(r.bln); if (m) { m.iklan += r.iklan; m.iklan_luar += r.luar; } }
-  for (const r of ops.results) { const m = per.get(r.bln); if (m) { m.ops[r.kategori] = r.jumlah; m.operasional += r.jumlah; } }
+
+  let iklanLain = 0, opsLain = 0;
+  if (gb && iklanProduk) {
+    for (const r of iklanProduk.results) {
+      const m = per.get(r.bln); if (!m) continue;
+      if (gb.campaign(r.campaign) === produk) m.iklan += Number(r.spend) || 0; else iklanLain += Number(r.spend) || 0;
+    }
+    for (const r of iklan.results) { const m = per.get(r.bln); if (m) m.iklan_luar += r.luar; }   // campaign tanpa order Scalev tetap jadi catatan
+  } else {
+    for (const r of iklan.results) { const m = per.get(r.bln); if (m) { m.iklan += r.iklan; m.iklan_luar += r.luar; } }
+  }
+  for (const r of ops.results) {
+    const m = per.get(r.bln); if (!m) continue;
+    if (gb) opsLain += r.jumlah; else { m.ops[r.kategori] = r.jumlah; m.operasional += r.jumlah; }
+  }
   const rows = [...per.values()].map(bulatkan);
-  return c.json({ bulan, from, to, rows, data_mulai: mulai.results[0]?.t ?? null, marketplace: mp.results[0] ?? {}, hari_ini: todayReport() });
+  return c.json({ bulan, from, to, rows, data_mulai: mulai.results[0]?.t ?? null, marketplace: mp.results[0] ?? {}, hari_ini: todayReport(),
+    produk: produk || null, produk_daftar: daftar.results.map(r => r.name),
+    tidak_dibagi: gb ? { iklan_lain: Math.round(iklanLain), operasional: Math.round(opsLain) } : null });
 });
 
 /**
@@ -252,21 +288,20 @@ laporan.get("/laba-rugi", async c => {
  * Margin produk = pendapatan − HPP; contribution margin = pendapatan − semua biaya variabel (HPP, kerugian retur, ongkir, gudang retur, fee, iklan).
  */
 const BELUM = "(belum dikelompokkan)", TANPA_ORDER = "(paket tanpa order Scalev)";
-laporan.get("/margin-produk", async c => {
-  const from = c.req.query("from") ?? "", to = c.req.query("to") ?? "";
-  if (!TGL.test(from) || !TGL.test(to)) return c.json({ error: "from dan to (YYYY-MM-DD) wajib" }, 400);
-  const db = c.env.DB;
-  type Baris = Pos & { nama: string };
-  const [gab, katalog, iklan] = await db.batch([
+
+/**
+ * Pencocok gabungan produk (Data Produk) — dipakai Margin Produk dan filter produk di Laba Rugi, supaya keduanya
+ * memakai dimensi produk yang sama:
+ *  - order(o)    : order Scalev → nama gabungan lewat nama produk order (dicocokkan ke katalog seperti halaman Data
+ *                  Produk); order berisi beberapa gabungan masuk ke gabungan pertamanya, tanpa gabungan → BELUM;
+ *  - campaign(n) : nama campaign Meta → nama gabungan lewat kode gabungan di namanya (token huruf/angka, tanpa beda
+ *                  huruf besar-kecil), sama dengan halaman Iklan Meta; tanpa kode → BELUM.
+ */
+async function siapkanGabungan(db: D1Database) {
+  const [gab, katalog] = await db.batch([
     db.prepare("SELECT name, items FROM produk_gabungan ORDER BY name"),
     db.prepare("SELECT key, kind, product_id, product_name, name, option_tail, sku, price, cogs, status FROM catalog_items"),
-    db.prepare(
-      `SELECT cp.name AS campaign, SUM(i.spend) AS spend FROM ad_insights_daily i JOIN ad_accounts a ON a.id=i.account_id
-       LEFT JOIN campaigns cp ON cp.id=i.campaign_id
-       WHERE a.is_selected=1 AND i.date BETWEEN ? AND ? AND ${SCALEV_PERIODE} GROUP BY i.campaign_id`).bind(from, to, from, to),
-  ]) as [D1Result<{ name: string; items: string }>, D1Result<ItemKatalog>, D1Result<{ campaign: string | null; spend: number }>];
-
-  const per = new Map<string, Baris>(gab.results.map(g => [g.name, { nama: g.name, ...posNol() }]));
+  ]) as [D1Result<{ name: string; items: string }>, D1Result<ItemKatalog>];
   const gabPerKey = new Map<string, string>();
   for (const g of gab.results) for (const it of JSON.parse(g.items) as { key: string }[]) if (!gabPerKey.has(it.key)) gabPerKey.set(it.key, g.name);
   const perNama = new Map<string, ItemKatalog[]>(), perProduk = new Map<number, ItemKatalog[]>();
@@ -274,22 +309,41 @@ laporan.get("/margin-produk", async c => {
     perNama.set(it.name, [...(perNama.get(it.name) ?? []), it]);
     if (it.product_id != null) perProduk.set(it.product_id, [...(perProduk.get(it.product_id) ?? []), it]);
   }
-  const gabOrder = (o: OrderJual) => {
-    let nama: string[] = [];
-    try { nama = JSON.parse(o.product_names ?? "[]"); } catch { /* kosong */ }
-    for (const n of nama) {
-      const it = cocokkan(n, nama.length === 1 && o.product_id != null ? Number(o.product_id) : null, perNama, perProduk);
-      const g = gabPerKey.get(it?.key ?? `n:${n}`);
-      if (g) return g;
-    }
-    return BELUM;
-  };
-  await posPaket(db, from, to, (_, o) => o ? gabOrder(o) : TANPA_ORDER, k => ({ nama: k, ...posNol() }), per);
-
-  // Kode gabungan di nama campaign (token huruf/angka, tanpa beda huruf besar-kecil)
   const kode = new Map(gab.results.map(g => [g.name.trim().toUpperCase(), g.name]));
+  return {
+    nama: gab.results.map(g => g.name),
+    order(o: Pick<OrderBiaya, "product_names" | "product_id">) {
+      let nama: string[] = [];
+      try { nama = JSON.parse(o.product_names ?? "[]"); } catch { /* kosong */ }
+      for (const n of nama) {
+        const it = cocokkan(n, nama.length === 1 && o.product_id != null ? Number(o.product_id) : null, perNama, perProduk);
+        const g = gabPerKey.get(it?.key ?? `n:${n}`);
+        if (g) return g;
+      }
+      return BELUM;
+    },
+    campaign: (nama: string | null) => String(nama ?? "").toUpperCase().split(/[^A-Z0-9]+/).map(t => kode.get(t)).find(Boolean) ?? BELUM,
+  };
+}
+laporan.get("/margin-produk", async c => {
+  const from = c.req.query("from") ?? "", to = c.req.query("to") ?? "";
+  if (!TGL.test(from) || !TGL.test(to)) return c.json({ error: "from dan to (YYYY-MM-DD) wajib" }, 400);
+  const db = c.env.DB;
+  type Baris = Pos & { nama: string };
+  const [gb, iklan] = await Promise.all([
+    siapkanGabungan(db),
+    db.prepare(
+      `SELECT cp.name AS campaign, SUM(i.spend) AS spend FROM ad_insights_daily i JOIN ad_accounts a ON a.id=i.account_id
+       LEFT JOIN campaigns cp ON cp.id=i.campaign_id
+       WHERE a.is_selected=1 AND i.date BETWEEN ? AND ? AND ${SCALEV_PERIODE} GROUP BY i.campaign_id`).bind(from, to, from, to)
+      .all<{ campaign: string | null; spend: number }>(),
+  ]);
+
+  const per = new Map<string, Baris>(gb.nama.map(n => [n, { nama: n, ...posNol() }]));
+  await posPaket(db, from, to, (_, o) => o ? gb.order(o) : TANPA_ORDER, k => ({ nama: k, ...posNol() }), per);
+
   for (const r of iklan.results) {
-    const g = String(r.campaign ?? "").toUpperCase().split(/[^A-Z0-9]+/).map(t => kode.get(t)).find(Boolean) ?? BELUM;
+    const g = gb.campaign(r.campaign);
     let m = per.get(g);
     if (!m) { m = { nama: g, ...posNol() }; per.set(g, m); }
     m.iklan += Number(r.spend) || 0;
